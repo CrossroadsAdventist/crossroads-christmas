@@ -44,6 +44,25 @@
   footer{text-align:center;color:var(--muted);font-size:.92rem;margin-top:28px}
   footer .sign{color:var(--gold);font-style:italic;font-size:1.05rem;margin-bottom:14px}
   @media (max-width:420px){h1{font-size:1.55rem}.ep button{gap:9px;padding:12px 8px}.num{flex-basis:24px}}
+
+  /* Up Next queue (2026-12-25) */
+  .ep li{display:flex;align-items:stretch;gap:6px}
+  .ep button{flex:1;min-width:0;width:auto}
+  .ep button.q-add{flex:0 0 auto;all:unset;cursor:pointer;align-self:center;
+    border:1px solid var(--gold);color:var(--gold);border-radius:999px;
+    padding:8px 13px;font-size:.88rem;font-weight:700;white-space:nowrap}
+  .ep button.q-add.added{background:var(--gold);color:#241a08}
+  #queueCard h2{margin:0 0 4px;font-size:1.15rem;color:var(--gold)}
+  #queueCard .q-note{color:var(--muted);font-size:.88rem;margin:0 0 10px}
+  #queueList{list-style:none;margin:0;padding:0}
+  .q-item{display:flex;align-items:center;gap:8px;background:var(--card2);
+    border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:8px 0;position:relative}
+  .q-item.q-dragging{outline:1px solid var(--gold);z-index:2;opacity:.92}
+  .q-handle{flex:0 0 auto;cursor:grab;color:var(--gold);font-size:1.25rem;
+    padding:10px 8px;touch-action:none;user-select:none;-webkit-user-select:none}
+  .q-main{all:unset;flex:1;min-width:0;cursor:pointer;display:flex;gap:10px;align-items:center;padding:8px 2px}
+  .q-title{flex:1;min-width:0;font-weight:600}
+  .q-remove{all:unset;flex:0 0 auto;cursor:pointer;color:var(--muted);font-size:1.05rem;padding:10px}
 </style>
 </head>
 <body>
@@ -77,6 +96,15 @@
       <input type="checkbox" id="continuous" checked>
       Play back-to-back (next episode starts automatically)
     </label>
+  </section>
+
+
+  <section class="card" id="queueCard" aria-label="Up Next queue" hidden>
+    <h2 id="queueHead">Up Next</h2>
+    <p class="q-note">These play next, in order. Slide the &#9776; handle to
+      reorder, tap an episode to play it now, or tap &#10005; to remove it.</p>
+    <ol id="queueList"></ol>
+    <button class="btn" id="queueClear" type="button" style="background:transparent;border:1px solid var(--gold);color:var(--gold);padding:9px 16px">Clear queue</button>
   </section>
 
   <audio id="player" preload="auto"></audio>
@@ -162,7 +190,7 @@ function setMediaSession(ep) {
   navigator.mediaSession.setActionHandler("play", function () { audio.play(); });
   navigator.mediaSession.setActionHandler("pause", function () { audio.pause(); });
   navigator.mediaSession.setActionHandler("previoustrack", function () { step(-1); });
-  navigator.mediaSession.setActionHandler("nexttrack", function () { step(1); });
+  navigator.mediaSession.setActionHandler("nexttrack", function () { if (userQueue.length) { advanceQueue(); return; } step(1); });
 }
 
 function saveResume() {
@@ -184,7 +212,7 @@ function loadEpisode(i, autoplay) {
   audio.src = ep.src;
   nowTitle.textContent = "Episode " + ep.num + " \u2014 " + ep.title;
   nowSub.textContent = ep.meta + " \u00b7 A Crossroads Christmas Special: Home For Christmas";
-  document.querySelectorAll("#episodeList button").forEach(function (b, idx) {
+  document.querySelectorAll("#episodeList li > button:first-child").forEach(function (b, idx) {
     b.classList.toggle("current", idx === i);
   });
   setMediaSession(ep);
@@ -205,6 +233,7 @@ function buildList() {
       '<span class="dur">' + ep.meta + '</span>';
     b.addEventListener("click", function () { loadEpisode(i, true); });
     li.appendChild(b);
+    li.appendChild(makeQueueButton(ep, i));
     listEl.appendChild(li);
   });
 }
@@ -212,7 +241,7 @@ function buildList() {
 document.getElementById("playAllBtn").addEventListener("click", function () { loadEpisode(0, true); });
 playBtn.addEventListener("click", function () { if (audio.paused) { audio.play(); } else { audio.pause(); } });
 document.getElementById("prevBtn").addEventListener("click", function () { step(-1); });
-document.getElementById("nextBtn").addEventListener("click", function () { step(1); });
+document.getElementById("nextBtn").addEventListener("click", function () { if (userQueue.length) { advanceQueue(); return; } step(1); });
 audio.addEventListener("play", function () { playBtn.textContent = "\u23f8"; });
 audio.addEventListener("pause", function () { playBtn.textContent = "\u25b6"; saveResume(); });
 audio.addEventListener("loadedmetadata", function () {
@@ -231,6 +260,7 @@ audio.addEventListener("timeupdate", function () {
 seek.addEventListener("input", function () { if (audio.duration) audio.currentTime = seek.value; });
 audio.addEventListener("ended", function () {
   saveResume();
+  if (userQueue.length) { advanceQueue(); return; }
   if (document.getElementById("continuous").checked && current + 1 < EPISODES.length) {
     loadEpisode(current + 1, true);
   } else {
@@ -239,7 +269,120 @@ audio.addEventListener("ended", function () {
   }
 });
 
+
+/* ---- Up Next queue (Hanna, 2026-12-25) ---- */
+var QUEUE_KEY = "xmas-player-queue-v1";
+var userQueue = [];
+function saveQueue(){ try{ localStorage.setItem(QUEUE_KEY, JSON.stringify(userQueue)); }catch(e){} }
+function restoreQueue(){
+  try{
+    var arr = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+    if (Array.isArray(arr)) userQueue = arr.filter(function(it){
+      return it && typeof it.idx === "number" && it.idx >= 0 && it.idx < EPISODES.length;
+    });
+  }catch(e){ userQueue = []; }
+}
+function addToQueue(item, btn){
+  userQueue.push(item); saveQueue(); renderQueue();
+  if (btn){
+    var old = btn.innerHTML;
+    btn.innerHTML = "&#10003; Added"; btn.classList.add("added");
+    setTimeout(function(){ btn.innerHTML = old; btn.classList.remove("added"); }, 1300);
+  }
+}
+function advanceQueue(){
+  if (!userQueue.length) return false;
+  var item = userQueue.shift();
+  saveQueue(); renderQueue();
+  loadEpisode(item.idx, true);
+  return true;
+}
+function renderQueue(){
+  var card = document.getElementById("queueCard");
+  var list = document.getElementById("queueList");
+  if (!card || !list) return;
+  card.hidden = userQueue.length === 0;
+  document.getElementById("queueHead").textContent = "Up Next (" + userQueue.length + ")";
+  list.innerHTML = "";
+  userQueue.forEach(function(item, qi){
+    var ep = EPISODES[item.idx];
+    var li = document.createElement("li"); li.className = "q-item";
+    var handle = document.createElement("span");
+    handle.className = "q-handle"; handle.innerHTML = "&#9776;";
+    handle.setAttribute("aria-label", "Drag to reorder");
+    var main = document.createElement("button");
+    main.type = "button"; main.className = "q-main";
+    main.innerHTML = '<span class="q-title">Episode ' + ep.num + " \u2014 " + ep.title +
+      '</span><span class="dur">' + ep.meta + "</span>";
+    main.addEventListener("click", function(){
+      userQueue.splice(qi, 1); saveQueue(); renderQueue(); loadEpisode(item.idx, true);
+    });
+    var rm = document.createElement("button");
+    rm.type = "button"; rm.className = "q-remove"; rm.innerHTML = "&#10005;";
+    rm.setAttribute("aria-label", "Remove from queue");
+    rm.addEventListener("click", function(){
+      userQueue.splice(qi, 1); saveQueue(); renderQueue();
+    });
+    li.appendChild(handle); li.appendChild(main); li.appendChild(rm);
+    list.appendChild(li);
+    attachQueueDrag(handle, li, qi);
+  });
+}
+function makeQueueButton(ep, i){
+  var q = document.createElement("button");
+  q.type = "button"; q.className = "q-add"; q.innerHTML = "+ Queue";
+  q.setAttribute("aria-label", "Add Episode " + ep.num + " to queue");
+  q.addEventListener("click", function(){ addToQueue({idx: i}, q); });
+  return q;
+}
+
+function attachQueueDrag(handle, li, qi){
+  handle.addEventListener('pointerdown', function(ev){
+    ev.preventDefault();
+    var list = document.getElementById('queueList');
+    var items = Array.prototype.slice.call(list.children);
+    var h = li.offsetHeight || 48;
+    var startY = ev.clientY;
+    var target = qi;
+    li.classList.add('q-dragging');
+    try{ handle.setPointerCapture(ev.pointerId); }catch(e){}
+    function onMove(e2){
+      var dy = e2.clientY - startY;
+      li.style.transform = 'translateY(' + dy + 'px)';
+      target = Math.max(0, Math.min(items.length - 1, qi + Math.round(dy / h)));
+      items.forEach(function(el, i){
+        if(el === li) return;
+        var shift = 0;
+        if(qi < target && i > qi && i <= target) shift = -h;
+        if(qi > target && i < qi && i >= target) shift = h;
+        el.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+      });
+    }
+    function onUp(){
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      items.forEach(function(el){ el.style.transform = ''; });
+      li.classList.remove('q-dragging');
+      if(target !== qi){
+        var moved = userQueue.splice(qi, 1)[0];
+        userQueue.splice(target, 0, moved);
+        saveQueue();
+      }
+      renderQueue();
+    }
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  });
+}
+
+document.getElementById("queueClear").addEventListener("click", function(){
+  userQueue = []; saveQueue(); renderQueue();
+});
 buildList();
+restoreQueue();
+renderQueue();
 loadEpisode(0, false);
 </script>
 </body>
